@@ -163,7 +163,8 @@ bool FUSB302::runCCLineSelection() const {
     }
     osDelay(1);
 
-    if ((fusb_read_byte(FUSB_STATUS0) & 0x0F) > 1) {
+    // Only BC_LVL (bits 1:0) reflects the measured CC line; WAKE/ALERT (bits 2/3) do not
+    if ((fusb_read_byte(FUSB_STATUS0) & FUSB_STATUS0_BC_LVL) > 1) {
       /* Select the live CC line for BMC signaling; also enable AUTO_CRC */
       // TX_CC1/TX_CC2|AUTO_CRC|SPECREV0
       if (!fusb_write_byte(FUSB_SWITCHES1, measuringCC1 ? 0x25 : 0x26)) {
