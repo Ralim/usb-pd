@@ -252,10 +252,7 @@ private:
   // Protocol layer state (USB-PD 6.7.1 / 6.12.2)
   int8_t             _rx_messageid   = -1; // MessageID of the last accepted incoming message, -1 = none
   int8_t             _rx_goodcrc_id  = -1; // MessageID of the last GoodCRC received for our transmit
-  uint32_t           deferredEvents  = 0;  // Sink-initiated events postponed by PD 3.0 collision avoidance
-  uint8_t            deferCount      = 0;
   TICK_TYPE          transitionDeadline = 0;
-  bool               sinkMayStartAMS();
   volatile bool      is_epr;
 };
 

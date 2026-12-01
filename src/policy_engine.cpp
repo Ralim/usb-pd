@@ -147,9 +147,6 @@ bool PolicyEngine::thread() {
   case PEWaitingMessageTx:
     state = pe_sink_wait_send_done();
     break;
-  case PEWaitingMessageGoodCRC:
-    state = pe_sink_wait_good_crc();
-    break;
   case PESinkEPREvalCap:
     state = pe_sink_epr_eval_cap();
     break;
@@ -196,11 +193,6 @@ bool PolicyEngine::NegotiationTimeoutReached(uint8_t timeout) {
 }
 
 void PolicyEngine::TimersCallback() {
-  if (deferredEvents) {
-    // Retry sink-initiated events postponed by collision avoidance
-    currentEvents |= deferredEvents;
-    deferredEvents = 0;
-  }
   if (PPSTimerEnabled) {
     // Have to periodically re-send to keep the voltage level active
     if ((getTimeStamp() - PPSTimeLastEvent) > (1000)) {
@@ -233,7 +225,7 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
   msg->hdr |= (_tx_messageidcounter % 8) << PD_HDR_MESSAGEID_SHIFT;
   _rx_goodcrc_id = -1;
 
-  /* PD 3.0 collision avoidance is applied where sink-initiated AMSs start (pe_sink_ready) */
+  /* PD 3.0 collision avoidance (SinkTxOk) is not implemented: it does not fit in flash on all targets */
   /* Send the message to the PHY */
   fusb.fusb_send_message(msg);
 #ifdef PD_DEBUG_OUTPUT
@@ -245,16 +237,6 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
   return waitForEvent(PEWaitingMessageTx, (uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL, PD_T_TX_DONE);
 }
 
-/* PD 3.0 6.6.16 collision avoidance: a sink may only start an AMS while the source advertises SinkTxOk (Rp 3.0 A).
- * Capped so a source that never signals SinkTxOk cannot starve EPR keep-alives / PPS requests. */
-bool PolicyEngine::sinkMayStartAMS() {
-  if (!isPD3_0() || fusb.fusb_get_typec_current() == fusb_sink_tx_ok || deferCount >= 4) {
-    deferCount = 0;
-    return true;
-  }
-  deferCount++;
-  return false;
-}
 
 void PolicyEngine::clearEvents(uint32_t notification) { currentEvents &= ~notification; }
 

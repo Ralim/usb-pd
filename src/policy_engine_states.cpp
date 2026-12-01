@@ -236,19 +236,6 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_ready() {
   uint32_t evt = currentEvents;
   clearEvents(evt);
 
-  /* Sink-initiated AMSs. Defer them if a message from the source is waiting (it goes first), or if
-   * PD 3.0 collision avoidance says the source has not given us permission to transmit. */
-  const uint32_t amsEvents = evt
-                             & ((uint32_t)Notifications::PPS_REQUEST | (uint32_t)Notifications::GET_SOURCE_CAP | (uint32_t)Notifications::NEW_POWER
-                                | (uint32_t)Notifications::REQUEST_EPR | (uint32_t)Notifications::EPR_KEEPALIVE);
-  if (amsEvents && (incomingMessages.getOccupied() || !sinkMayStartAMS())) {
-    deferredEvents |= amsEvents;
-    evt &= ~amsEvents;
-    if (incomingMessages.getOccupied()) {
-      evt |= (uint32_t)Notifications::MSG_RX;
-    }
-  }
-
   /* If SinkPPSPeriodicTimer ran out, send a new request */
   if (evt & (uint32_t)Notifications::PPS_REQUEST) {
     return PESinkSelectCapTx;
@@ -592,6 +579,8 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_event() {
   return policy_engine_state::PEWaitingEvent;
 }
 
+// No longer reachable from the state machine (GoodCRC is consumed in readPendingMessage() and never queued);
+// kept for the existing regression tests, and dropped from firmware by the linker.
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_good_crc() {
   clearEvents(0xFFFFFF);
 
