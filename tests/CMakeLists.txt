@@ -36,7 +36,8 @@ add_executable(USBPD_recovery_tests pd_recovery_regression.cpp)
 target_link_libraries(USBPD_recovery_tests ${APP_LIB_NAME})
 target_compile_options(USBPD_recovery_tests PRIVATE -UNDEBUG)
 foreach(scenario received_reset_timeout outgoing_reset interleaved_requests mismatched_ack
-                 pd2_pd3_completion received_reset_ready wrapped_full_queue duplicate_ack pd2_received_reset)
+                 pd2_pd3_completion received_reset_ready wrapped_full_queue duplicate_ack pd2_received_reset
+                 goodcrc_on_txsent duplicate_message_dropped rx_during_tx epr_caps_waitcap)
   add_test(NAME USBPD_${scenario} COMMAND USBPD_recovery_tests ${scenario})
 endforeach()
 add_test(NAME USBPD_existing_tests COMMAND ${TEST_APP_NAME})

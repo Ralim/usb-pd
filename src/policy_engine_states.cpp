@@ -170,6 +170,7 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_cap_resp() {
       if (is_epr) {
         EPRTimeLastEvent = getTimeStamp();
       }
+      transitionDeadline = getTimeStamp() + PD_T_PS_TRANSITION;
       return waitForEvent(PESinkTransitionSink, (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::RESET, PD_T_PS_TRANSITION);
       /* If the message was a Soft_Reset, do the soft reset procedure */
     } else if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_SOFT_RESET) {
@@ -218,13 +219,31 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_transition_sink() {
       return PESinkEvalCap;
     }
   }
-  // Timeout
-  return PESinkSendSoftReset;
+  // Not PS_RDY yet: keep waiting until the PSTransition deadline (expiry soft-resets in pe_sink_wait_event)
+  const TICK_TYPE now = getTimeStamp();
+  if (now >= transitionDeadline) {
+    return PESinkSendSoftReset;
+  }
+  return waitForEvent(PESinkTransitionSink, (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::RESET, transitionDeadline - now);
 }
 
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_ready() {
   uint32_t evt = currentEvents;
   clearEvents(evt);
+
+  /* Sink-initiated AMSs. Defer them if a message from the source is waiting (it goes first), or if
+   * PD 3.0 collision avoidance says the source has not given us permission to transmit. */
+  const uint32_t amsEvents = evt
+                             & ((uint32_t)Notifications::PPS_REQUEST | (uint32_t)Notifications::GET_SOURCE_CAP | (uint32_t)Notifications::NEW_POWER
+                                | (uint32_t)Notifications::REQUEST_EPR | (uint32_t)Notifications::EPR_KEEPALIVE);
+  if (amsEvents && (incomingMessages.getOccupied() || !sinkMayStartAMS())) {
+    deferredEvents |= amsEvents;
+    evt &= ~amsEvents;
+    if (incomingMessages.getOccupied()) {
+      evt |= (uint32_t)Notifications::MSG_RX;
+    }
+  }
+
   /* If SinkPPSPeriodicTimer ran out, send a new request */
   if (evt & (uint32_t)Notifications::PPS_REQUEST) {
     return PESinkSelectCapTx;
@@ -257,8 +276,13 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_ready() {
 
       incomingMessages.pop(&tempMessage);
 
-      if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_VENDOR_DEFINED && PD_NUMOBJ_GET(&tempMessage) > 0) {
-        // return waitForEvent(PESinkReady, (uint32_t)Notifications::ALL);
+      if ((tempMessage.hdr & PD_HDR_EXT) && PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_EXTENDED_CONTROL) {
+        /* A late EPR_KeepAlive_Ack; nothing to do */
+      } else if (!(tempMessage.hdr & PD_HDR_EXT) && PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_VENDOR_DEFINED && PD_NUMOBJ_GET(&tempMessage) > 0) {
+        /* PD 3.0: VDMs we do not support (e.g. Discover Identity) get Not_Supported. PD 2.0: ignore. */
+        if ((hdr_template & PD_HDR_SPECREV) == PD_SPECREV_3_0) {
+          return PESinkSendNotSupported;
+        }
         /* Ignore Ping messages */
       } else if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_PING && PD_NUMOBJ_GET(&tempMessage) == 0) {
         // return waitForEvent(PESinkReady, (uint32_t)Notifications::ALL);
@@ -419,24 +443,15 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_send_soft_reset_resp() {
   /* Wait for a response */
   clearEvents(0xFFFFFF);
 
-  /* Get the response message */
-  if (incomingMessages.getOccupied()) {
-
+  /* Look for the Accept; anything else queued is stale after our Soft_Reset and is dropped */
+  while (incomingMessages.getOccupied()) {
     incomingMessages.pop(&tempMessage);
-
-    /* If the source accepted our soft reset, wait for capabilities. */
-    if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_ACCEPT && PD_NUMOBJ_GET(&tempMessage) == 0) {
-
+    if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_ACCEPT && PD_NUMOBJ_GET(&tempMessage) == 0 && !(tempMessage.hdr & PD_HDR_EXT)) {
       return PESinkSetupWaitCap;
-      /* If the message was a Soft_Reset, do the soft reset procedure */
-    } else if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_SOFT_RESET && PD_NUMOBJ_GET(&tempMessage) == 0) {
-      return PESinkHandleSoftReset;
-      /* Otherwise, send a hard reset */
-    } else {
-      return PESinkHardReset;
     }
   }
-  return PESinkHardReset;
+  /* Nothing yet: keep waiting until tSenderResponse expires (timeout here restarts the state machine) */
+  return waitForEvent(PESinkSendSoftResetResp, (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::RESET, PD_T_SENDER_RESPONSE);
 }
 
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_send_not_supported() {
@@ -535,6 +550,10 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_source_unresponsive() {
 }
 
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_event() {
+  // An awaited event that has already arrived wins over a timeout noticed late
+  if ((currentEvents & waitingEventsMask) && !(currentEvents & (uint32_t)Notifications::TIMEOUT)) {
+    return postNotificationEvalState;
+  }
   // Check timeout
   if (getTimeStamp() > waitingEventsTimeout) {
     notify(Notifications::TIMEOUT);
@@ -547,6 +566,10 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_event() {
       // refreshed, so going back to Ready re-sends the keep-alive straight away; any message from
       // the sink also restarts the source's EPR keep-alive timer.
       return PESinkReady;
+    }
+    if (postNotificationEvalState == PEWaitingMessageTx) {
+      // The PHY never reported a transmit result: treat as a failed send
+      return postSendFailedState;
     }
     if (postNotificationEvalState >= PESinkHandleSoftReset && postNotificationEvalState <= PESinkSendSoftResetResp) {
       // Timeout in soft reset, so reset state machine
@@ -591,30 +614,24 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_good_crc() {
 }
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_send_done() {
 
-  /* Waiting for response*/
-  uint32_t evt = currentEvents;
-  clearEvents(evt);
+  /* Waiting for the PHY's transmit result. Leave MSG_RX etc. set for the next state. */
+  const uint32_t evt = currentEvents;
+  clearEvents((uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL);
 
-  /* If the message was sent successfully */
-  if ((uint32_t)evt & (uint32_t)Notifications::I_TXSENT) {
-
-    if (incomingMessages.getOccupied()) {
-      return pe_sink_wait_good_crc();
-    } else {
-      // No Good CRC has arrived, these should _normally_ come really fast (100us), but users implementation may be lagging
-      // Setup a callback for this state
-      return waitForEvent(PEWaitingMessageGoodCRC, (uint32_t)Notifications::MSG_RX, 120);
+  /* I_TXSENT means the PHY received a GoodCRC (read out of the FIFO in IRQOccured). Check its MessageID when we saw it. */
+  if (evt & (uint32_t)Notifications::I_TXSENT) {
+    if (_rx_goodcrc_id < 0 || _rx_goodcrc_id == (_tx_messageidcounter % 8)) {
+      _tx_messageidcounter = (_tx_messageidcounter + 1) % 8;
+      notify(Notifications::TX_DONE);
+      return postSendState;
     }
   }
-  /* If the message failed to be sent */
-  if ((uint32_t)evt & (uint32_t)Notifications::I_RETRYFAIL) {
+  if (evt & ((uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL)) {
     notify(Notifications::TX_ERR);
     return postSendFailedState;
   }
-
-  /* Silence the compiler warning */
-  notify(Notifications::TX_ERR);
-  return postSendFailedState;
+  /* Woken by something else: keep waiting for the transmit result */
+  return waitForEvent(PEWaitingMessageTx, (uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL, PD_T_TX_DONE);
 }
 
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_epr_eval_cap() {

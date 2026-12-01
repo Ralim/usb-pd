@@ -114,16 +114,14 @@ void test_NormalNegotiation() {
     CHECK_EQUAL(sendMessage[i], expectedPD21VPPSMessage[i]);
   }
 
+  // The charger's GoodCRC lands in the RX FIFO before the PHY raises I_TXSENT
+  std::cout << "Faking Good CRC" << std::endl;
+  fusb_mock->addToFIFO(sizeof(message_good_crc), message_good_crc);
   fusb_mock->setRegister(FUSB_INTERRUPTA, FUSB_INTERRUPTA_I_TXSENT);
   pe.IRQOccured();
-  iterateThoughExpectedStates({1, 0, 0});
+  CHECK_FALSE(fusb.fusb_rx_pending()); // GoodCRC read out on I_TXSENT
   fusb_mock->setRegister(FUSB_INTERRUPTA, 0);
-  // Now that tx has "sent" the charger will send a good crc back
-  std::cout << "Faking Good CRC" << std::endl;
-
-  injectTestmessage(sizeof(message_good_crc), message_good_crc);
-
-  iterateThoughExpectedStates({2, 9, 0, 0});
+  iterateThoughExpectedStates({1, 9, 0, 0});
   // Now the unit should be waiting for the acceptance message from the power adapter
   CHECK_EQUAL(0, pe.currentStateCode());
 
@@ -168,8 +166,12 @@ TEST(PD, PDNegotiationTest) {
     CHECK_EQUAL(sendMessage[i], expectedDeviceCaps[i]);
   }
 
+  // Sink_Capabilities is MessageID 1; its GoodCRC arrives with no further message from the source.
+  // Regression: this used to stall waiting for the GoodCRC and then soft-reset.
+  const uint8_t good_crc_id1[] = {FUSB_FIFO_RX_SOP, PD_MSGTYPE_GOODCRC, 0x02, 0, 0, 0, 0};
+  fusb_mock->addToFIFO(sizeof(good_crc_id1), good_crc_id1);
   fusb_mock->setRegister(FUSB_INTERRUPTA, FUSB_INTERRUPTA_I_TXSENT);
   pe.IRQOccured();
-  iterateThoughExpectedStates({1, 0, 0});
   fusb_mock->setRegister(FUSB_INTERRUPTA, 0);
+  iterateThoughExpectedStates({1, 12, 0, 0});
 }

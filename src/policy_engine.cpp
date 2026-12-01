@@ -196,6 +196,11 @@ bool PolicyEngine::NegotiationTimeoutReached(uint8_t timeout) {
 }
 
 void PolicyEngine::TimersCallback() {
+  if (deferredEvents) {
+    // Retry sink-initiated events postponed by collision avoidance
+    currentEvents |= deferredEvents;
+    deferredEvents = 0;
+  }
   if (PPSTimerEnabled) {
     // Have to periodically re-send to keep the voltage level active
     if ((getTimeStamp() - PPSTimeLastEvent) > (1000)) {
@@ -218,6 +223,7 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
   if (PD_MSGTYPE_GET(msg) == PD_MSGTYPE_SOFT_RESET && PD_NUMOBJ_GET(msg) == 0) {
     /* Clear MessageIDCounter */
     _tx_messageidcounter = 0;
+    _rx_messageid        = -1;
     incomingMessages.flush();
     clearEvents(0xFFFFFF);
   }
@@ -225,14 +231,9 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
   postSendState       = postTxState;
   msg->hdr &= ~PD_HDR_MESSAGEID;
   msg->hdr |= (_tx_messageidcounter % 8) << PD_HDR_MESSAGEID_SHIFT;
+  _rx_goodcrc_id = -1;
 
-  /* PD 3.0 collision avoidance */
-  // if (PolicyEngine::isPD3_0()) {
-  //   /* If we're starting an AMS, wait for permission to transmit */
-  //   while (fusb.fusb_get_typec_current() != fusb_sink_tx_ok) {
-  //     osDelay(1);
-  //   }
-  // }
+  /* PD 3.0 collision avoidance is applied where sink-initiated AMSs start (pe_sink_ready) */
   /* Send the message to the PHY */
   fusb.fusb_send_message(msg);
 #ifdef PD_DEBUG_OUTPUT
@@ -240,7 +241,19 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
 #endif
 
   // Setup waiting for notification
-  return waitForEvent(PEWaitingMessageTx, (uint32_t)Notifications::RESET | (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL, TICK_MAX_DELAY);
+  // Only the PHY's transmit result ends this wait; an incoming message must not be mistaken for a failed send
+  return waitForEvent(PEWaitingMessageTx, (uint32_t)Notifications::I_TXSENT | (uint32_t)Notifications::I_RETRYFAIL, PD_T_TX_DONE);
+}
+
+/* PD 3.0 6.6.16 collision avoidance: a sink may only start an AMS while the source advertises SinkTxOk (Rp 3.0 A).
+ * Capped so a source that never signals SinkTxOk cannot starve EPR keep-alives / PPS requests. */
+bool PolicyEngine::sinkMayStartAMS() {
+  if (!isPD3_0() || fusb.fusb_get_typec_current() == fusb_sink_tx_ok || deferCount >= 4) {
+    deferCount = 0;
+    return true;
+  }
+  deferCount++;
+  return false;
 }
 
 void PolicyEngine::clearEvents(uint32_t notification) { currentEvents &= ~notification; }
@@ -277,12 +290,19 @@ void PolicyEngine::readPendingMessage() {
   for (uint8_t guard = 0; guard < 8 && fusb.fusb_rx_pending(); guard++) {
     /* Read the message */
     if (fusb.fusb_read_message(&irqMessage) == 0) {
-      /* If it's a Soft_Reset, go to the soft reset state */
-      if (PD_MSGTYPE_GET(&irqMessage) == PD_MSGTYPE_SOFT_RESET && PD_NUMOBJ_GET(&irqMessage) == 0) {
-        /* PE transitions to its reset state */
+      const bool    isControl = PD_NUMOBJ_GET(&irqMessage) == 0 && !(irqMessage.hdr & PD_HDR_EXT);
+      const uint8_t msgId     = PD_MESSAGEID_GET(&irqMessage);
+      if (isControl && PD_MSGTYPE_GET(&irqMessage) == PD_MSGTYPE_GOODCRC) {
+        /* Acknowledgement of our transmit; consumed by the TX logic, never queued */
+        _rx_goodcrc_id = msgId;
+      } else if (isControl && PD_MSGTYPE_GET(&irqMessage) == PD_MSGTYPE_SOFT_RESET) {
+        /* PE transitions to its reset state; Soft_Reset resets the MessageID counters */
+        _rx_messageid = -1;
         notify(Notifications::RESET);
+      } else if (msgId == _rx_messageid) {
+        /* Retransmission of a message we already accepted (our GoodCRC was lost): discard */
       } else {
-
+        _rx_messageid = msgId;
         /* Pass the message to the policy engine. */
         incomingMessages.push(&irqMessage);
 
@@ -310,6 +330,8 @@ bool PolicyEngine::IRQOccured() {
     /* If the I_TXSENT or I_RETRYFAIL flag is set, tell the Protocol TX
      * thread */
     if (status.interrupta & FUSB_INTERRUPTA_I_TXSENT) {
+      // The GoodCRC for our message sits in the RX FIFO; read it now rather than on the next incoming message
+      readPendingMessage();
       notify(Notifications::I_TXSENT);
       returnValue = true;
     }
