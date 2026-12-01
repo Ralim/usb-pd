@@ -300,15 +300,13 @@
 /*
  * Time values
  *
- * Where a range is specified, the middle of the range (rounded down to the
- * nearest millisecond) is used.
+ * All values in milliseconds. Where a range is specified, the upper spec limit is generally
+ * used, as the policy engine is only serviced every few ms and replies must not be missed.
  */
-// All values in milliseconds. Upper spec limits are used, as the policy engine is only
-// serviced every few ms and replies from the source must not be missed.
 #define PD_T_CHUNKING_NOT_SUPPORTED (50)   // 40-50 ms
 #define PD_T_HARD_RESET_COMPLETE    (5)    // 4-5 ms
-#define PD_T_PS_TRANSITION          (1000) // SPR 450-550 ms, EPR 830-1000 ms
-#define PD_T_SENDER_RESPONSE        (30)   // 24-30 ms
+#define PD_T_PS_TRANSITION          (1020) // SPR 450-550 ms, EPR 830-1020 ms (EPR max, so a slow EPR source is not cut off)
+#define PD_T_SENDER_RESPONSE        (30)   // 27-50 ms (PD 3.x; USB PD R3.3 Table 7.10)
 #define PD_T_EPR_KEEPALIVE_ACK      (100) /* Wait for EPR_KeepAlive_Ack before re-sending; the source gives up after 750-1000 ms */
 #define PD_T_SINK_REQUEST           (100)  // 100 ms min
 #define PD_T_TYPEC_SINK_WAIT_CAP    (620)  // 310-620 ms

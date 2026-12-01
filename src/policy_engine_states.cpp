@@ -30,6 +30,11 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_startup() {
    * protocol layer is reset by the hard reset state machine.  Since it's
    * already done somewhere else, there's no need to do it again here. */
 
+  /* USB-PD 9.2.4.1 / 7.32.1.3: on power up or after a Hard Reset, reset the stored MessageID and
+   * the MessageIDCounter (this sink never role-swaps, so the swap exception does not apply). */
+  _tx_messageidcounter = 0;
+  _rx_messageid        = -1;
+
   return PESinkDiscovery;
 }
 
