@@ -175,7 +175,6 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_cap_resp() {
       if (is_epr) {
         EPRTimeLastEvent = getTimeStamp();
       }
-      transitionDeadline = getTimeStamp() + PD_T_PS_TRANSITION;
       return waitForEvent(PESinkTransitionSink, (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::RESET, PD_T_PS_TRANSITION);
       /* If the message was a Soft_Reset, do the soft reset procedure */
     } else if (PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_SOFT_RESET) {
@@ -224,12 +223,8 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_transition_sink() {
       return PESinkEvalCap;
     }
   }
-  // Not PS_RDY yet: keep waiting until the PSTransition deadline (expiry soft-resets in pe_sink_wait_event)
-  const TICK_TYPE now = getTimeStamp();
-  if (now >= transitionDeadline) {
-    return PESinkSendSoftReset;
-  }
-  return waitForEvent(PESinkTransitionSink, (uint32_t)Notifications::MSG_RX | (uint32_t)Notifications::RESET, transitionDeadline - now);
+  // Timeout
+  return PESinkSendSoftReset;
 }
 
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_ready() {

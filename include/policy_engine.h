@@ -252,7 +252,6 @@ private:
   // Protocol layer state (USB-PD 6.7.1 / 6.12.2)
   int8_t             _rx_messageid   = -1; // MessageID of the last accepted incoming message, -1 = none
   int8_t             _rx_goodcrc_id  = -1; // MessageID of the last GoodCRC received for our transmit
-  TICK_TYPE          transitionDeadline = 0;
   volatile bool      is_epr;
 };
 
