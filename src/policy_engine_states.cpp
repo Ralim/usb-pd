@@ -662,8 +662,10 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_request_epr() {
 PolicyEngine::policy_engine_state PolicyEngine::pe_sink_send_epr_keep_alive() {
   // Do not discard queued messages here: anything the source sent (e.g. a request we must answer)
   // is kept, carried through the GoodCRC wait, and handed back to Ready after the ACK wait.
-  negotiationOfEPRInProgress = true;
-  tempMessage.hdr            = PD_HDR_EXT | this->hdr_template | PD_NUMOBJ(1) | PD_MSGTYPE_EXTENDED_CONTROL;
+  // A keep-alive is not a negotiation: do not set negotiationOfEPRInProgress here, or
+  // setupCompleteOrTimedOut() reports "not negotiated" for every keep-alive round-trip (every ~200 ms),
+  // which callers polling it see as PD dropping out.
+  tempMessage.hdr           = PD_HDR_EXT | this->hdr_template | PD_NUMOBJ(1) | PD_MSGTYPE_EXTENDED_CONTROL;
   tempMessage.exthdr         = (PD_EXTHDR_DATA_SIZE & 2) << PD_EXTHDR_DATA_SIZE_SHIFT | PD_EXTHDR_CHUNKED;
   tempMessage.data[0]        = PD_EXTENDED_CONTROL_TYPE_EPR_KEEPALIVE;
   tempMessage.data[1]        = PD_EXTENDED_CONTROL_DATA_UNUSED;
