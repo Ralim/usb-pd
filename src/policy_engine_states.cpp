@@ -90,6 +90,11 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_sink_wait_cap() {
       }
       return PESinkEvalCap;
     }
+    /* A Soft_Reset does not leave EPR mode, so the source re-sends EPR_Source_Capabilities instead of
+     * Source_Capabilities. Ignoring it makes the source soft-reset forever, then hard reset (power loss). */
+    if ((tempMessage.hdr & PD_HDR_EXT) && PD_MSGTYPE_GET(&tempMessage) == PD_MSGTYPE_EPR_SOURCE_CAPABILITIES) {
+      return PESinkHandleEPRChunk;
+    }
   }
 
   /* If we failed to get a message, wait longer */
