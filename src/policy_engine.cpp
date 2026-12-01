@@ -171,6 +171,10 @@ bool PolicyEngine::thread() {
     printStateName();
   }
 #endif
+  if (state == PESinkSourceUnresponsive) {
+    // This state only sleeps; return so the caller (power checks, QC fallback, IRQs) keeps running
+    return false;
+  }
   return (state != stateEnter) || (state != PEWaitingEvent);
 }
 
@@ -268,7 +272,9 @@ PolicyEngine::policy_engine_state PolicyEngine::waitForEvent(PolicyEngine::polic
   return policy_engine_state::PEWaitingEvent;
 }
 void PolicyEngine::readPendingMessage() {
-  while (fusb.fusb_rx_pending()) {
+  // Bounded: the FUSB302 RX FIFO holds at most a few messages, and a failed I2C read of STATUS1
+  // returns 0, which would otherwise read as "RX not empty" forever and wedge the POW thread.
+  for (uint8_t guard = 0; guard < 8 && fusb.fusb_rx_pending(); guard++) {
     /* Read the message */
     if (fusb.fusb_read_message(&irqMessage) == 0) {
       /* If it's a Soft_Reset, go to the soft reset state */

@@ -307,6 +307,7 @@
 #define PD_T_HARD_RESET_COMPLETE    (1 * 1000)
 #define PD_T_PS_TRANSITION          (5 * 1000)
 #define PD_T_SENDER_RESPONSE        (2700)
+#define PD_T_EPR_KEEPALIVE_ACK      (100) /* Wait for EPR_KeepAlive_Ack before re-sending; the source gives up after 750-1000 ms */
 #define PD_T_SINK_REQUEST           (1 * 1000)
 #define PD_T_TYPEC_SINK_WAIT_CAP    (10 * 1000)
 #define PD_T_PD_DEBOUNCE            (2 * 1000)
