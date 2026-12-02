@@ -167,7 +167,6 @@ TEST(PD, PDNegotiationTest) {
   }
 
   // Sink_Capabilities is MessageID 1; its GoodCRC arrives with no further message from the source.
-  // Regression: this used to stall waiting for the GoodCRC and then soft-reset.
   const uint8_t good_crc_id1[] = {FUSB_FIFO_RX_SOP, PD_MSGTYPE_GOODCRC, 0x02, 0, 0, 0, 0};
   fusb_mock->addToFIFO(sizeof(good_crc_id1), good_crc_id1);
   fusb_mock->setRegister(FUSB_INTERRUPTA, FUSB_INTERRUPTA_I_TXSENT);

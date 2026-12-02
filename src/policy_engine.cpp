@@ -225,7 +225,6 @@ PolicyEngine::policy_engine_state PolicyEngine::pe_start_message_tx(PolicyEngine
   msg->hdr |= (_tx_messageidcounter % 8) << PD_HDR_MESSAGEID_SHIFT;
   _rx_goodcrc_id = -1;
 
-  /* PD 3.0 collision avoidance (SinkTxOk) is not implemented: it does not fit in flash on all targets */
   /* Send the message to the PHY */
   fusb.fusb_send_message(msg);
 #ifdef PD_DEBUG_OUTPUT
