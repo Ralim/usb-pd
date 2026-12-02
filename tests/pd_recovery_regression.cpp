@@ -175,6 +175,64 @@ void duplicateAcknowledgements() {
   assert(engine._tx_messageidcounter == 3 && engine.incomingMessages.getOccupied() == 1);
   pd_msg kept{}; engine.incomingMessages.pop(&kept); assert(kept.hdr == query.hdr);
 }
+// Ready-state transmit acknowledged by I_TXSENT with no follow-up message: must not soft-reset.
+void goodcrcOnTxsent() {
+  engine.hdr_template = PD_SPECREV_3_0;
+  engine._tx_messageidcounter = 3;
+  engine._explicit_contract = true;
+  auto msg = control(PD_MSGTYPE_NOT_SUPPORTED);
+  engine.state = engine.pe_start_message_tx(PolicyEngine::PESinkReady, PolicyEngine::PESinkSendSoftReset, &msg);
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_GOODCRC | (3 << PD_HDR_MESSAGEID_SHIFT));
+  irqA = FUSB_INTERRUPTA_I_TXSENT;
+  engine.IRQOccured();
+  irqA = 0;
+  assert(rx.empty());                         // GoodCRC read out of the FIFO on I_TXSENT
+  assert(engine.incomingMessages.getOccupied() == 0); // and never queued as a message
+  for (int i = 0; i < 6 && engine.thread(); ++i) {}
+  assert(engine._tx_messageidcounter == 4);
+  assert(engine.currentStateCode(true) == PolicyEngine::PESinkReady);
+  assert(tx.size() == 5 + 2 + 4);             // only the Not_Supported went out, no Soft_Reset
+}
+// A source retransmission with the same MessageID is discarded.
+void duplicateMessageDropped() {
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_PING | (2 << PD_HDR_MESSAGEID_SHIFT));
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_PING | (2 << PD_HDR_MESSAGEID_SHIFT));
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_PING | (3 << PD_HDR_MESSAGEID_SHIFT));
+  engine.readPendingMessage();
+  assert(engine.incomingMessages.getOccupied() == 2);
+  // A Soft_Reset clears the stored MessageID, so ID 3 is accepted again afterwards
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_SOFT_RESET);
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_PING | (3 << PD_HDR_MESSAGEID_SHIFT));
+  engine.readPendingMessage();
+  assert(engine.incomingMessages.getOccupied() == 3);
+}
+// A message arriving while our transmit is in flight must not be treated as a failed send.
+void rxDuringTx() {
+  engine.hdr_template = PD_SPECREV_3_0;
+  engine._tx_messageidcounter = 0;
+  auto msg = control(PD_MSGTYPE_NOT_SUPPORTED);
+  engine.state = engine.pe_start_message_tx(PolicyEngine::PESinkReady, PolicyEngine::PESinkSendSoftReset, &msg);
+  queue(PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_PING | (1 << PD_HDR_MESSAGEID_SHIFT));
+  engine.readPendingMessage();
+  engine.thread();
+  assert(engine.state == PolicyEngine::PEWaitingEvent && engine.postNotificationEvalState == PolicyEngine::PEWaitingMessageTx);
+  irqA = FUSB_INTERRUPTA_I_TXSENT;
+  engine.IRQOccured();
+  irqA = 0;
+  engine.thread();
+  engine.thread();
+  assert(engine._tx_messageidcounter == 1);
+  assert(engine.incomingMessages.getOccupied() == 1); // the Ping is still there for PESinkReady
+}
+// EPR_Source_Capabilities while waiting for capabilities (after a Soft_Reset in EPR mode).
+void eprCapsInWaitCap() {
+  engine.hdr_template = PD_SPECREV_3_0;
+  pd_msg caps{};
+  caps.hdr = PD_HDR_EXT | PD_SPECREV_3_0 | PD_POWERROLE_SOURCE | PD_MSGTYPE_EPR_SOURCE_CAPABILITIES | (7 << PD_HDR_NUMOBJ_SHIFT);
+  engine.incomingMessages.push(&caps);
+  const auto next = engine.pe_sink_wait_cap();
+  assert(next == PolicyEngine::PESinkHandleEPRChunk);
+}
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   if (!strcmp(argv[1], "received_reset_timeout")) receivedReset(false);
@@ -186,6 +244,10 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "wrapped_full_queue")) fullQueue();
   else if (!strcmp(argv[1], "duplicate_ack")) duplicateAcknowledgements();
   else if (!strcmp(argv[1], "pd2_received_reset")) receivedReset(false, PD_SPECREV_2_0);
+  else if (!strcmp(argv[1], "goodcrc_on_txsent")) goodcrcOnTxsent();
+  else if (!strcmp(argv[1], "duplicate_message_dropped")) duplicateMessageDropped();
+  else if (!strcmp(argv[1], "rx_during_tx")) rxDuringTx();
+  else if (!strcmp(argv[1], "epr_caps_waitcap")) eprCapsInWaitCap();
   else return 2;
   puts("PASS");
 }
